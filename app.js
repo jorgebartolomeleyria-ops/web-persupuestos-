@@ -1,5 +1,27 @@
 // app.js
-document.addEventListener("DOMContentLoaded", () => {
+// Hash SHA-256 de la contraseña de acceso (no se guarda la contraseña en texto plano).
+const ACCESS_HASH = "3bd62f7f9ccb2821f5330bd3a68629ed8b8a1a19370adf7d74636e76a698d430";
+const ACCESS_STORAGE_KEY = "presupuestosAccesoV1";
+let ACCESS_KEY = "";
+
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function isValidKey(key) {
+  try {
+    return !!key && (await sha256Hex(key)) === ACCESS_HASH;
+  } catch {
+    return false;
+  }
+}
+
+function startApp() {
+  document.body.classList.remove("locked");
+  const lock = document.getElementById("lockScreen");
+  if (lock) lock.remove();
   try {
     bootstrap();
   } catch (e) {
@@ -7,6 +29,36 @@ document.addEventListener("DOMContentLoaded", () => {
     if (doc) doc.innerHTML = `<div class="text-red-600 p-4">Error inicializando: ${e.message}</div>`;
     console.error(e);
   }
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  let saved = "";
+  try { saved = localStorage.getItem(ACCESS_STORAGE_KEY) || ""; } catch {}
+
+  if (await isValidKey(saved)) {
+    ACCESS_KEY = saved;
+    startApp();
+    return;
+  }
+
+  const form = document.getElementById("lockForm");
+  const input = document.getElementById("lockPass");
+  const error = document.getElementById("lockError");
+  if (input) input.focus();
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const key = (input.value || "").trim();
+    if (await isValidKey(key)) {
+      ACCESS_KEY = key;
+      try { localStorage.setItem(ACCESS_STORAGE_KEY, key); } catch {}
+      startApp();
+    } else {
+      error.classList.remove("hidden");
+      input.value = "";
+      input.focus();
+    }
+  });
 });
 
 function bootstrap() {
@@ -71,6 +123,7 @@ function bootstrap() {
       const query = new URLSearchParams();
 
       query.set("callback", callbackName);
+      query.set("key", ACCESS_KEY);
       Object.entries(params).forEach(([key, value]) => {
         if (value === undefined || value === null) return;
         query.set(key, typeof value === "string" ? value : JSON.stringify(value));
@@ -85,6 +138,10 @@ function bootstrap() {
 
       window[callbackName] = (payload) => {
         cleanup();
+        if (payload && payload.ok === false) {
+          reject(new Error(payload.error || "Error del backend"));
+          return;
+        }
         resolve(payload);
       };
 
@@ -410,7 +467,7 @@ function bootstrap() {
       const ok = window.confirm("Esto eliminará el historial de cotizaciones registradas. ¿Continuar?");
       if (!ok) return;
       if (USE_REMOTE_BACKEND) {
-        await remoteApi.clear();
+        try { await remoteApi.clear(); } catch (e) { alert(`No se pudo limpiar: ${e.message}`); }
       } else {
         localStorage.removeItem(STORAGE_KEY);
       }
@@ -784,13 +841,20 @@ function bootstrap() {
       let usedTextFallback = false;
 
       try {
-        const canvas = await html2canvas(state.doc, {
-          scale: 1.4,
-          useCORS: true,
-          allowTaint: true,
-          backgroundColor: "#ffffff",
-          windowWidth: state.doc.scrollWidth || 794,
-        });
+        // Siempre A4 (794px), aunque se esté usando desde el celular
+        state.doc.classList.add("exporting");
+        let canvas;
+        try {
+          canvas = await html2canvas(state.doc, {
+            scale: 1.4,
+            useCORS: true,
+            allowTaint: true,
+            backgroundColor: "#ffffff",
+            windowWidth: 1100,
+          });
+        } finally {
+          state.doc.classList.remove("exporting");
+        }
 
         if (!canvas.width || !canvas.height || isCanvasMostlyBlank(canvas)) {
           throw new Error("Captura sin contenido");
@@ -888,14 +952,33 @@ function bootstrap() {
     }
   });
 
+  let remoteOk = null; // null = sin probar, true = conectado, false = falló
+
+  function renderModo() {
+    const el = byId("dashModo");
+    if (!el) return;
+    if (!USE_REMOTE_BACKEND) {
+      el.className = "text-xs mt-1 text-amber-700";
+      el.textContent = "⚠ Guardando solo en este dispositivo (falta conectar Google Sheets).";
+    } else if (remoteOk === false) {
+      el.className = "text-xs mt-1 text-rose-700";
+      el.textContent = "⚠ No se pudo conectar con Google Sheets. Se muestra el historial local de este dispositivo.";
+    } else {
+      el.className = "text-xs mt-1 text-emerald-700";
+      el.textContent = "☁ Guardado en la nube (Google Sheets), compartido entre todos los dispositivos.";
+    }
+  }
+
   async function readRecords() {
     if (USE_REMOTE_BACKEND) {
       try {
         const response = await remoteApi.list();
+        remoteOk = true;
         const records = Array.isArray(response && response.records) ? response.records : [];
         return records.map((record, index) => normalizeRecord(record, index));
       } catch (error) {
         console.warn(error);
+        remoteOk = false;
         return readLocalRecords();
       }
     }
@@ -936,10 +1019,15 @@ function bootstrap() {
     const record = createCurrentRecord(source);
 
     if (USE_REMOTE_BACKEND) {
-      const response = await remoteApi.create(record);
-      if (response && response.duplicate) {
-        await updateDashboard();
-        return;
+      try {
+        await remoteApi.create(record);
+      } catch (error) {
+        console.error(error);
+        // Respaldo local para no perder el registro
+        const local = readLocalRecords();
+        local.unshift(record);
+        saveLocalRecords(local.slice(0, 500));
+        alert(`El archivo se descargó, pero no se pudo guardar en Google Sheets (${error.message}). Quedó guardado solo en este dispositivo.`);
       }
       await updateDashboard();
       return;
@@ -972,6 +1060,7 @@ function bootstrap() {
     }
 
     const records = await readRecords();
+    renderModo();
     const approvedRecords = records.filter((r) => r.approved);
     const totalARS = records
       .filter((r) => r.moneda === "ARS")
@@ -1043,7 +1132,7 @@ function bootstrap() {
 
   async function toggleRecordApproved(id) {
     if (USE_REMOTE_BACKEND) {
-      await remoteApi.toggle(id);
+      try { await remoteApi.toggle(id); } catch (e) { alert(`No se pudo actualizar: ${e.message}`); }
       await updateDashboard();
       return;
     }
@@ -1061,7 +1150,7 @@ function bootstrap() {
     if (!ok) return;
 
     if (USE_REMOTE_BACKEND) {
-      await remoteApi.remove(id);
+      try { await remoteApi.remove(id); } catch (e) { alert(`No se pudo eliminar: ${e.message}`); }
       await updateDashboard();
       return;
     }
