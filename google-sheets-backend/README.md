@@ -18,12 +18,17 @@ Cada presupuesto se guarda como una fila con estas columnas:
 
 ## Cómo configurarlo
 
-1. Creá un proyecto nuevo en Google Apps Script.
-2. Copiá el contenido de [Code.gs](Code.gs) dentro del proyecto.
-3. Reemplazá `PASTE_SPREADSHEET_ID_HERE` por el ID de tu Google Sheet.
-4. Creá o elegí una hoja llamada `Presupuestos`.
-5. Desplegá el script como Web App.
-6. Copiá la URL `/exec` y pegala en la web.
+1. Creá una Google Sheet nueva (por ejemplo "Presupuestos Agrimensor YA").
+2. En la hoja: **Extensiones → Apps Script**.
+3. Borrá lo que haya y pegá el contenido de [Code.gs](Code.gs). Guardá.
+4. **Implementar → Nueva implementación → Aplicación web**:
+   - Ejecutar como: **Yo**
+   - Quién tiene acceso: **Cualquier usuario**
+5. Autorizá los permisos y copiá la URL que termina en `/exec`.
+6. Pegala en `window.PRESUPUESTOS_BACKEND_URL` dentro de `index.html`.
+
+La pestaña `Presupuestos` se crea sola. `ACCESS_KEY` en Code.gs tiene que coincidir con la contraseña de la web.
+Si cambiás Code.gs después, hay que hacer **Implementar → Gestionar implementaciones → Editar → Nueva versión** para que tome los cambios.
 
 ## Cómo conectar la web
 
