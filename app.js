@@ -164,6 +164,7 @@ function bootstrap() {
     ? {
         list: () => jsonpRequest(REMOTE_BACKEND_URL, { action: "list" }),
         create: (record) => jsonpRequest(REMOTE_BACKEND_URL, { action: "create", record }),
+        update: (record) => jsonpRequest(REMOTE_BACKEND_URL, { action: "update", record }),
         toggle: (id) => jsonpRequest(REMOTE_BACKEND_URL, { action: "toggle", id }),
         remove: (id) => jsonpRequest(REMOTE_BACKEND_URL, { action: "delete", id }),
         clear: () => jsonpRequest(REMOTE_BACKEND_URL, { action: "clear" }),
@@ -440,6 +441,8 @@ function bootstrap() {
   };
 
   let logoDataURL = ""; // si se sube archivo
+  let editingId = null;   // id del presupuesto que se está editando (null = nuevo)
+  let lastRecords = [];   // último historial cargado en el dashboard
 
   function byId(id) {
     return document.getElementById(id);
@@ -483,7 +486,11 @@ function bootstrap() {
       const { action, id } = button.dataset;
       if (!action || !id) return;
 
-      if (action === "toggle-approve") {
+      if (action === "edit") {
+        openRecord(id, false);
+      } else if (action === "duplicate") {
+        openRecord(id, true);
+      } else if (action === "toggle-approve") {
         void toggleRecordApproved(id);
       } else if (action === "delete") {
         void deleteRecord(id);
@@ -609,7 +616,7 @@ function bootstrap() {
     const monto = parseFloat(String(state.monto.value).replace(/,/g, ".")) || 0;
     state.montoHint.textContent = `Se mostrará como ${formatCurrency(monto, state.moneda.value)}`;
     updatePagoUI();
-    void updateDashboard();
+    renderDashboardData();
   }
 
   function toggleCustomName() {
@@ -799,6 +806,117 @@ function bootstrap() {
     }
   }
 
+  // ========== Presupuesto completo (guardar / reabrir / duplicar) ==========
+  function getFormData() {
+    return {
+      fecha: state.fecha.value || "",
+      modelo: state.modelo.value || "",
+      modeloCustom: state.modeloCustom.value || "",
+      comitente: state.comitente.value || "",
+      telefono: state.telefono.value || "",
+      cuenta: state.email.value || "",
+      ubicacion: state.ubicacion.value || "",
+      moneda: state.moneda.value || "ARS",
+      monto: state.monto.value || "",
+      plazo: state.plazo.value || "",
+      validez: state.validez.value || "",
+      observaciones: state.observaciones.value || "",
+      textoModelo: state.textoModelo.value || "",
+      pagoModo: state.pago.modoCuotas.checked ? "cuotas" : "avance",
+      hitos: getHitos(),
+      cuotasCant: state.pago.cuotasCant.value || "",
+      visado: visadoSeleccionado(),
+      montoVisado: state.visado.monto.value || "",
+    };
+  }
+
+  function applyFormData(data) {
+    const d = data || {};
+    const set = (el, v) => { if (el) el.value = v == null ? "" : v; };
+    set(state.fecha, d.fecha || todayISO());
+    if (d.modelo && TEMPLATES[d.modelo]) state.modelo.value = d.modelo;
+    set(state.modeloCustom, d.modeloCustom);
+    set(state.comitente, d.comitente);
+    set(state.telefono, d.telefono);
+    set(state.email, d.cuenta);
+    set(state.ubicacion, d.ubicacion);
+    set(state.moneda, d.moneda || "ARS");
+    set(state.monto, d.monto);
+    if (d.plazo != null) set(state.plazo, d.plazo);
+    if (d.validez != null) set(state.validez, d.validez);
+    set(state.observaciones, d.observaciones);
+    set(state.textoModelo, d.textoModelo);
+
+    const cuotas = d.pagoModo === "cuotas";
+    state.pago.modoCuotas.checked = cuotas;
+    state.pago.modoAvance.checked = !cuotas;
+    if (d.cuotasCant) state.pago.cuotasCant.value = d.cuotasCant;
+
+    state.pago.hitosContainer.innerHTML = "";
+    (Array.isArray(d.hitos) ? d.hitos : []).forEach((h) => addHito(h.d || "", h.m || ""));
+
+    state.visado.chk.checked = !!d.visado;
+    state.visado.monto.disabled = !d.visado;
+    set(state.visado.monto, d.montoVisado);
+
+    toggleCustomName();
+    state.pago.pagoAvance.classList.toggle("hidden", cuotas);
+    state.pago.pagoCuotas.classList.toggle("hidden", !cuotas);
+    updateAll();
+  }
+
+  function resetForm() {
+    applyFormData({ fecha: todayISO(), modelo: state.modelo.value, plazo: "30 a 45 días", validez: "15 días" });
+    const tplKey = state.modelo.value === "usucapion" ? "usucapion" : "generic";
+    state.pago.hitosContainer.innerHTML = "";
+    DEFAULT_HITOS[tplKey].forEach((h) => addHito(h.d, h.m));
+    updatePagoUI();
+  }
+
+  function showBanner(mode, record) {
+    const banner = byId("editBanner");
+    const text = byId("editBannerText");
+    if (!banner || !text) return;
+    if (!mode) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const nombre = record ? `${record.comitente} – ${record.trabajo}` : "";
+    banner.classList.remove("hidden", "bg-amber-50", "border-amber-300", "bg-sky-50", "border-sky-300");
+    if (mode === "edit") {
+      banner.classList.add("bg-amber-50", "border-amber-300");
+      text.innerHTML = `✎ Editando: <b>${nombre}</b>. Al descargar o enviar se actualiza este presupuesto.`;
+    } else {
+      banner.classList.add("bg-sky-50", "border-sky-300");
+      text.innerHTML = `⧉ Copia de: <b>${nombre}</b>. Se guardará como presupuesto nuevo.`;
+    }
+  }
+
+  function openRecord(id, duplicate) {
+    const record = lastRecords.find((r) => r.id === id);
+    if (!record || !record.data) return;
+    applyFormData(record.data);
+    if (duplicate) {
+      state.fecha.value = todayISO();
+      editingId = null;
+      showBanner("dup", record);
+      updateAll();
+    } else {
+      editingId = record.id;
+      showBanner("edit", record);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  const btnNuevo = byId("btnNuevo");
+  if (btnNuevo) {
+    btnNuevo.addEventListener("click", () => {
+      editingId = null;
+      showBanner(null);
+      resetForm();
+    });
+  }
+
   // ========== Eventos UI ==========
   const inputsToWatch = [
     state.fecha, state.modelo, state.modeloCustom, state.comitente, state.telefono, state.email,
@@ -828,86 +946,92 @@ function bootstrap() {
     });
   }
 
-  // Descargar PDF (multipágina)
+  // Genera el PDF (multipágina) del documento actual
+  async function generatePdf() {
+    await ensureLibsLoaded();
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: "mm", format: "a4" });
+    let usedTextFallback = false;
+
+    try {
+      // Siempre A4 (794px), aunque se esté usando desde el celular
+      state.doc.classList.add("exporting");
+      let canvas;
+      try {
+        canvas = await html2canvas(state.doc, {
+          scale: 1.4,
+          useCORS: true,
+          allowTaint: true,
+          backgroundColor: "#ffffff",
+          windowWidth: 1100,
+        });
+      } finally {
+        state.doc.classList.remove("exporting");
+      }
+
+      if (!canvas.width || !canvas.height || isCanvasMostlyBlank(canvas)) {
+        throw new Error("Captura sin contenido");
+      }
+
+      const pageWidthMm = pdf.internal.pageSize.getWidth();
+      const pageHeightMm = pdf.internal.pageSize.getHeight();
+      const pageHeightPx = Math.floor((canvas.width * pageHeightMm) / pageWidthMm);
+      const totalPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
+
+      for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
+        const startY = pageIndex * pageHeightPx;
+        const sliceHeight = Math.min(pageHeightPx, canvas.height - startY);
+
+        const pageCanvas = document.createElement("canvas");
+        pageCanvas.width = canvas.width;
+        pageCanvas.height = sliceHeight;
+
+        const pageCtx = pageCanvas.getContext("2d");
+        if (!pageCtx) throw new Error("No se pudo obtener contexto de canvas");
+
+        pageCtx.fillStyle = "#ffffff";
+        pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+        pageCtx.drawImage(
+          canvas,
+          0,
+          startY,
+          canvas.width,
+          sliceHeight,
+          0,
+          0,
+          canvas.width,
+          sliceHeight
+        );
+
+        const imgData = pageCanvas.toDataURL("image/jpeg", 0.95);
+        const renderedHeightMm = (sliceHeight * pageWidthMm) / canvas.width;
+
+        if (pageIndex > 0) pdf.addPage();
+        pdf.addImage(imgData, "JPEG", 0, 0, pageWidthMm, renderedHeightMm, undefined, "FAST");
+      }
+    } catch (captureErr) {
+      console.warn("Export visual falló, usando fallback en texto", captureErr);
+      usedTextFallback = true;
+      buildTextFallbackPdf(pdf);
+    }
+
+    // Nombre: Cliente + Tipo (sin ubicación)
+    const tpl = currentTemplate();
+    const nombre = safeFilenameStrict(state.comitente.value || "Cliente");
+    const tipo = safeFilenameStrict(upperNoDiacritics(tpl.name));
+    const filename = `${nombre}, ${tipo}.pdf`;
+
+    return { pdf, filename, usedTextFallback };
+  }
+
+  // Descargar PDF
   state.btnDescargar.addEventListener("click", async () => {
     const originalBtnText = state.btnDescargar.textContent;
     try {
       state.btnDescargar.disabled = true;
       state.btnDescargar.textContent = "Generando PDF...";
 
-      await ensureLibsLoaded();
-      const { jsPDF } = window.jspdf;
-      const pdf = new jsPDF({ unit: "mm", format: "a4" });
-      let usedTextFallback = false;
-
-      try {
-        // Siempre A4 (794px), aunque se esté usando desde el celular
-        state.doc.classList.add("exporting");
-        let canvas;
-        try {
-          canvas = await html2canvas(state.doc, {
-            scale: 1.4,
-            useCORS: true,
-            allowTaint: true,
-            backgroundColor: "#ffffff",
-            windowWidth: 1100,
-          });
-        } finally {
-          state.doc.classList.remove("exporting");
-        }
-
-        if (!canvas.width || !canvas.height || isCanvasMostlyBlank(canvas)) {
-          throw new Error("Captura sin contenido");
-        }
-
-        const pageWidthMm = pdf.internal.pageSize.getWidth();
-        const pageHeightMm = pdf.internal.pageSize.getHeight();
-        const pageHeightPx = Math.floor((canvas.width * pageHeightMm) / pageWidthMm);
-        const totalPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
-
-        for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
-          const startY = pageIndex * pageHeightPx;
-          const sliceHeight = Math.min(pageHeightPx, canvas.height - startY);
-
-          const pageCanvas = document.createElement("canvas");
-          pageCanvas.width = canvas.width;
-          pageCanvas.height = sliceHeight;
-
-          const pageCtx = pageCanvas.getContext("2d");
-          if (!pageCtx) throw new Error("No se pudo obtener contexto de canvas");
-
-          pageCtx.fillStyle = "#ffffff";
-          pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-          pageCtx.drawImage(
-            canvas,
-            0,
-            startY,
-            canvas.width,
-            sliceHeight,
-            0,
-            0,
-            canvas.width,
-            sliceHeight
-          );
-
-          const imgData = pageCanvas.toDataURL("image/jpeg", 0.95);
-          const renderedHeightMm = (sliceHeight * pageWidthMm) / canvas.width;
-
-          if (pageIndex > 0) pdf.addPage();
-          pdf.addImage(imgData, "JPEG", 0, 0, pageWidthMm, renderedHeightMm, undefined, "FAST");
-        }
-      } catch (captureErr) {
-        console.warn("Export visual falló, usando fallback en texto", captureErr);
-        usedTextFallback = true;
-        buildTextFallbackPdf(pdf);
-      }
-
-      // Nombre: Cliente + Tipo (sin ubicación)
-      const tpl = currentTemplate();
-      const nombre = safeFilenameStrict(state.comitente.value || "Cliente");
-      const tipo = safeFilenameStrict(upperNoDiacritics(tpl.name));
-      const filename = `${nombre}, ${tipo}.pdf`;
-
+      const { pdf, filename, usedTextFallback } = await generatePdf();
       downloadPdfBlob(pdf, filename);
       await registerCurrentQuote("pdf");
       if (usedTextFallback) {
@@ -921,6 +1045,136 @@ function bootstrap() {
       state.btnDescargar.textContent = originalBtnText;
     }
   });
+
+  // ========== WhatsApp ==========
+  const btnWhatsapp = byId("btnWhatsapp");
+  const WA_LABEL = "WhatsApp";
+  let pendingShare = null; // PDF listo esperando un segundo toque (si el navegador bloqueó el primero)
+
+  function whatsappText() {
+    const tpl = currentTemplate();
+    const nombre = (state.comitente.value || "").trim();
+    const lugar = (state.ubicacion.value || "").trim();
+    const lines = [
+      `Hola${nombre ? " " + nombre : ""}! Te envío el presupuesto de *${tpl.name}*${lugar ? " en " + lugar : ""}.`,
+      "",
+      `*Total:* ${formatCurrency(totalHonorarios(), state.moneda.value)}`,
+    ];
+    if (state.plazo.value.trim()) lines.push(`*Plazo estimado:* ${state.plazo.value.trim()}`);
+    if (state.validez.value.trim()) lines.push(`*Validez de la oferta:* ${state.validez.value.trim()}`);
+    lines.push("", "Cualquier consulta quedo a disposición.");
+    const firma = [state.empresa.profesional.value, state.empresa.razon.value].filter((x) => x && x.trim()).join(" – ");
+    if (firma) lines.push(firma);
+    return lines.join("\n");
+  }
+
+  // Normaliza el teléfono para wa.me (Argentina: 549 + característica + número)
+  function whatsappPhone() {
+    let digits = String(state.telefono.value || "").replace(/\D/g, "");
+    if (!digits) return "";
+    if (digits.startsWith("00")) digits = digits.slice(2);
+    if (digits.startsWith("54")) {
+      if (!digits.startsWith("549")) digits = "549" + digits.slice(2);
+      return digits;
+    }
+    digits = digits.replace(/^0/, "");
+    // Saca el "15" después de la característica (ej: 351 15 5123456 -> 351 5123456)
+    if (digits.length === 12) {
+      for (const i of [2, 3, 4]) {
+        if (digits.slice(i, i + 2) === "15") {
+          digits = digits.slice(0, i) + digits.slice(i + 2);
+          break;
+        }
+      }
+    }
+    return digits.length >= 10 ? "549" + digits : digits;
+  }
+
+  function whatsappUrl(text) {
+    const phone = whatsappPhone();
+    return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
+  }
+
+  function canShareFiles() {
+    try {
+      const test = new File(["x"], "test.pdf", { type: "application/pdf" });
+      return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [test] }));
+    } catch {
+      return false;
+    }
+  }
+
+  function resetWhatsappBtn() {
+    btnWhatsapp.disabled = false;
+    btnWhatsapp.textContent = WA_LABEL;
+  }
+
+  async function shareFile(file, text) {
+    try {
+      await navigator.share({ files: [file], text });
+    } catch (e) {
+      if (e && e.name === "AbortError") return; // el usuario canceló
+      throw e;
+    }
+  }
+
+  if (btnWhatsapp) {
+    btnWhatsapp.addEventListener("click", async () => {
+      // Segundo toque: el PDF ya está listo, se comparte al instante
+      if (pendingShare) {
+        const { file, text } = pendingShare;
+        pendingShare = null;
+        resetWhatsappBtn();
+        try {
+          await shareFile(file, text);
+        } catch (e) {
+          alert(`No se pudo compartir: ${e.message || e}`);
+        }
+        return;
+      }
+
+      const useShare = canShareFiles();
+      // En compu: se abre la pestaña ya (si no, el navegador la bloquea) y luego se carga WhatsApp
+      const waWindow = useShare ? null : window.open("", "_blank");
+
+      try {
+        btnWhatsapp.disabled = true;
+        btnWhatsapp.textContent = "Preparando...";
+        const text = whatsappText();
+        const { pdf, filename } = await generatePdf();
+        await registerCurrentQuote("whatsapp");
+
+        if (useShare) {
+          const file = new File([pdf.output("blob")], filename, { type: "application/pdf" });
+          try {
+            await shareFile(file, text);
+            resetWhatsappBtn();
+          } catch (e) {
+            if (e && e.name === "NotAllowedError") {
+              // El navegador pide un toque nuevo para abrir el menú de compartir
+              pendingShare = { file, text };
+              btnWhatsapp.disabled = false;
+              btnWhatsapp.textContent = "Tocá para enviar";
+              return;
+            }
+            throw e;
+          }
+        } else {
+          downloadPdfBlob(pdf, filename);
+          const url = whatsappUrl(text);
+          if (waWindow) waWindow.location.href = url;
+          else window.open(url, "_blank");
+          resetWhatsappBtn();
+          setTimeout(() => alert("Se descargó el PDF y se abrió WhatsApp con el mensaje. Adjuntá el PDF en el chat."), 300);
+        }
+      } catch (e) {
+        if (waWindow) waWindow.close();
+        resetWhatsappBtn();
+        alert(`No se pudo preparar el envío: ${e.message || "error desconocido"}`);
+        console.error(e);
+      }
+    });
+  }
 
   // Descargar .DOC (HTML básico)
   state.btnDoc.addEventListener("click", () => {
@@ -1012,11 +1266,39 @@ function bootstrap() {
       moneda: state.moneda.value || "ARS",
       total: totalHonorarios(),
       approved: false,
+      data: getFormData(),
     };
   }
 
   async function registerCurrentQuote(source) {
     const record = createCurrentRecord(source);
+
+    // Editando un presupuesto existente: se actualiza en lugar de crear uno nuevo
+    if (editingId) {
+      const original = lastRecords.find((r) => r.id === editingId) || {};
+      const updated = {
+        ...record,
+        id: editingId,
+        createdAt: original.createdAt || record.createdAt,
+        approved: !!original.approved,
+        updatedAt: new Date().toISOString(),
+      };
+      if (USE_REMOTE_BACKEND) {
+        try {
+          await remoteApi.update(updated);
+        } catch (error) {
+          console.error(error);
+          alert(`El archivo se generó, pero no se pudieron guardar los cambios en Google Sheets (${error.message}).`);
+        }
+      } else {
+        const local = readLocalRecords();
+        const idx = local.findIndex((r) => r.id === editingId);
+        if (idx >= 0) local[idx] = updated; else local.unshift(updated);
+        saveLocalRecords(local);
+      }
+      await updateDashboard();
+      return;
+    }
 
     if (USE_REMOTE_BACKEND) {
       try {
@@ -1059,8 +1341,16 @@ function bootstrap() {
       return;
     }
 
-    const records = await readRecords();
+    lastRecords = await readRecords();
     renderModo();
+    renderDashboardData();
+  }
+
+  function renderDashboardData() {
+    if (!state.dashboard.totalARS || !state.dashboard.totalUSD || !state.dashboard.cantidad || !state.dashboard.mes || !state.dashboard.promedio) {
+      return;
+    }
+    const records = lastRecords;
     const approvedRecords = records.filter((r) => r.approved);
     const totalARS = records
       .filter((r) => r.moneda === "ARS")
@@ -1117,6 +1407,10 @@ function bootstrap() {
           <td class="px-3 py-2 text-right font-medium">${formatCurrency(r.total || 0, r.moneda || "ARS")}</td>
           <td class="px-3 py-2">
             <div class="flex items-center justify-center gap-2">
+              ${r.data ? `
+              <button type="button" data-action="edit" data-id="${r.id}" title="Abrir y editar" class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-200">✎</button>
+              <button type="button" data-action="duplicate" data-id="${r.id}" title="Duplicar" class="rounded-full bg-sky-100 px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-200">⧉</button>
+              ` : ""}
               <button type="button" data-action="toggle-approve" data-id="${r.id}" class="rounded-full px-3 py-1 text-xs font-medium ${r.approved ? "bg-emerald-600 text-white hover:bg-emerald-700" : "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"}">
                 ${r.approved ? "Aprobado" : "Marcar aprobado"}
               </button>
@@ -1151,6 +1445,7 @@ function bootstrap() {
 
     if (USE_REMOTE_BACKEND) {
       try { await remoteApi.remove(id); } catch (e) { alert(`No se pudo eliminar: ${e.message}`); }
+      if (editingId === id) { editingId = null; showBanner(null); }
       await updateDashboard();
       return;
     }
@@ -1158,6 +1453,7 @@ function bootstrap() {
     const records = readLocalRecords();
     const updated = records.filter((record) => record.id !== id);
     saveLocalRecords(updated);
+    if (editingId === id) { editingId = null; showBanner(null); }
     await updateDashboard();
   }
 
