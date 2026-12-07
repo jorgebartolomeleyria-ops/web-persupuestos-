@@ -55,17 +55,37 @@
       background: #fff;
       padding: 0.75rem;
     }
+
+    /* Celular: 16px evita que iOS haga zoom al tocar un campo */
+    input, select, textarea { font-size: 16px; }
+
+    /* Al exportar, el documento siempre se arma en tamaño A4, también desde el celular */
+    #doc.exporting { width: 794px !important; padding: 32px !important; }
+
+    /* Pantalla de contraseña */
+    body.locked main, body.locked header, body.locked footer { display: none; }
   </style>
 </head>
-<body class="bg-gray-50">
+<body class="bg-gray-50 locked">
+  <div id="lockScreen" class="fixed inset-0 z-50 bg-gray-900 flex items-center justify-center p-4">
+    <form id="lockForm" class="bg-white rounded-2xl shadow-xl p-6 w-full max-w-xs space-y-4 text-center">
+      <img src="LOGO.jpg" alt="" class="h-20 w-20 mx-auto rounded-full">
+      <h2 class="text-lg font-semibold">Ingresá la contraseña</h2>
+      <input id="lockPass" type="password" inputmode="numeric" autocomplete="current-password"
+             class="w-full rounded-xl border p-3 text-center tracking-widest" autofocus>
+      <p id="lockError" class="text-sm text-rose-600 hidden">Contraseña incorrecta</p>
+      <button type="submit" class="w-full px-4 py-3 rounded-xl bg-blue-800 text-white font-medium hover:bg-blue-900">Entrar</button>
+    </form>
+  </div>
+
   <header class="sticky top-0 z-10 bg-white border-b">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
-      <h1 class="text-xl md:text-2xl font-semibold">Generador de Presupuestos – Agrimensura</h1>
-      <div class="flex gap-2">
-        <button id="btnDoc" class="px-4 py-2 rounded-2xl bg-gray-700 text-white font-medium hover:bg-gray-800 shadow">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+      <h1 class="text-base sm:text-xl md:text-2xl font-semibold">Generador de Presupuestos – Agrimensura</h1>
+      <div class="flex gap-2 w-full sm:w-auto">
+        <button id="btnDoc" class="flex-1 sm:flex-none px-4 py-2 rounded-2xl bg-gray-700 text-white font-medium hover:bg-gray-800 shadow">
           Descargar .DOC
         </button>
-        <button id="btnDescargar" class="px-4 py-2 rounded-2xl bg-blue-800 text-white font-medium hover:bg-blue-900 shadow">
+        <button id="btnDescargar" class="flex-1 sm:flex-none px-4 py-2 rounded-2xl bg-blue-800 text-white font-medium hover:bg-blue-900 shadow">
           Descargar PDF
         </button>
       </div>
@@ -273,6 +293,7 @@ Los honorarios no incluyen tasas/tributos municipales, provinciales o nacionales
         <div>
           <h2 class="text-lg font-semibold">Dashboard de cotizaciones</h2>
           <p class="text-sm text-gray-600">Se registra automáticamente cada presupuesto al descargar PDF o DOC.</p>
+          <p id="dashModo" class="text-xs mt-1"></p>
         </div>
         <button id="btnLimpiarDashboard" class="px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-sm">
           Limpiar historial
