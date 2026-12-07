@@ -14,6 +14,8 @@ const HEADER = [
   'moneda',
   'total',
   'approved',
+  'data',
+  'updatedAt',
 ];
 
 function doGet(e) {
@@ -35,6 +37,9 @@ function doGet(e) {
         break;
       case 'create':
         result = { ok: true, record: createRecord_(parseJsonParam_(params.record)) };
+        break;
+      case 'update':
+        result = { ok: true, record: updateRecord_(parseJsonParam_(params.record)) };
         break;
       case 'toggle':
         result = { ok: true, record: toggleRecord_(String(params.id || '')) };
@@ -89,6 +94,33 @@ function createRecord_(input) {
     records.unshift(record);
     saveRecords_(sheet, records.slice(0, 500));
     return record;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function updateRecord_(input) {
+  const id = input && input.id ? String(input.id) : '';
+  if (!id) throw new Error('Falta el id');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheet = getSheet_();
+    const records = listRecords_();
+    const index = records.findIndex((record) => record.id === id);
+    if (index < 0) throw new Error('No se encontró el presupuesto');
+    const original = records[index];
+    const updated = normalizeRecord_({
+      ...input,
+      id,
+      createdAt: original.createdAt,
+      approved: original.approved,
+      updatedAt: new Date().toISOString(),
+    }, false);
+    records[index] = updated;
+    saveRecords_(sheet, records);
+    return updated;
   } finally {
     lock.releaseLock();
   }
@@ -205,6 +237,8 @@ function rowToRecord_(row) {
     moneda: row[7],
     total: row[8],
     approved: row[9],
+    data: row[10],
+    updatedAt: row[11],
   }, false);
 }
 
@@ -221,6 +255,8 @@ function recordToRow_(record) {
     normalized.moneda,
     normalized.total,
     normalized.approved ? true : false,
+    normalized.data ? JSON.stringify(normalized.data) : '',
+    normalized.updatedAt,
   ];
 }
 
@@ -237,7 +273,19 @@ function normalizeRecord_(record, forceNewId) {
     moneda: safeRecord.moneda ? String(safeRecord.moneda) : 'ARS',
     total: Number(safeRecord.total) || 0,
     approved: safeRecord.approved === true || String(safeRecord.approved).toLowerCase() === 'true',
+    data: parseData_(safeRecord.data),
+    updatedAt: safeRecord.updatedAt ? String(safeRecord.updatedAt) : '',
   };
+}
+
+function parseData_(value) {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(String(value));
+  } catch (error) {
+    return null;
+  }
 }
 
 function parseJsonParam_(value) {
